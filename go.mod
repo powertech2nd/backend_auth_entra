@@ -1,4 +1,4 @@
-module backend_auth_entra
+module github.com/powertech2nd/backend_auth_entra
 
 go 1.26.1
 
