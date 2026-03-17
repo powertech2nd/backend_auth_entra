@@ -10,6 +10,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
@@ -17,6 +18,8 @@ import (
 	"github.com/joho/godotenv"
 	"golang.org/x/oauth2"
 )
+
+const refreshTokenCookie = "refresh_token"
 
 var (
     store         *sessions.CookieStore
@@ -83,6 +86,7 @@ func main() {
     http.HandleFunc("/api/me", handleMe)
     http.HandleFunc("/login", handleLogin)
     http.HandleFunc("/auth/callback", handleCallback)
+    http.HandleFunc("/auth/refresh", handleRefresh)
     http.HandleFunc("/logout", handleLogout)
 
     // static assets
@@ -119,6 +123,8 @@ func handleLogin(w http.ResponseWriter, r *http.Request) {
 
     http.Redirect(w, r, authURL, http.StatusFound)
 }
+
+
 
 func handleCallback(w http.ResponseWriter, r *http.Request) {
     ctx := r.Context()
@@ -173,13 +179,13 @@ func handleCallback(w http.ResponseWriter, r *http.Request) {
 
     // Parse the user identity claims from the verified ID token
     var claims struct {
-        Sub                string `json:"sub"`
-        Name               string `json:"name"`
-        PreferredUsername  string `json:"preferred_username"`
-        Email              string `json:"email"`
-        GivenName          string `json:"given_name"`
-        FamilyName         string `json:"family_name"`
-        Nonce              string `json:"nonce"`
+        Sub               string `json:"sub"`
+        Name              string `json:"name"`
+        PreferredUsername string `json:"preferred_username"`
+        Email             string `json:"email"`
+        GivenName         string `json:"given_name"`
+        FamilyName        string `json:"family_name"`
+        Nonce             string `json:"nonce"`
     }
     if err := idToken.Claims(&claims); err != nil {
         http.Error(w, "failed to parse claims: "+err.Error(), http.StatusInternalServerError)
@@ -187,42 +193,114 @@ func handleCallback(w http.ResponseWriter, r *http.Request) {
     }
     log.Printf("[callback] claims: %+v", claims)
 
-    // Clean up PKCE and state values, then store authenticated user info in the session
+    // Clean up PKCE and state from session
     delete(session.Values, "oauth_state")
     delete(session.Values, "code_verifier")
-    session.Values["authenticated"] = true
-    session.Values["sub"] = claims.Sub
-    session.Values["name"] = firstNonEmpty(claims.Name, claims.PreferredUsername, claims.Email)
-    session.Values["email"] = claims.Email
-    session.Values["login_at"] = time.Now().UTC().Format(time.RFC3339)
-    // If you need call Graph/API, you could also store token.AccessToken (short-lived) securely (or use server-side cache)
     _ = session.Save(r, w)
 
-    // Redirect the user to the home page after successful login
+    // Store refresh_token in HttpOnly cookie (never accessible by JS)
+    http.SetCookie(w, &http.Cookie{
+        Name:     refreshTokenCookie,
+        Value:    token.RefreshToken,
+        Path:     "/",
+        MaxAge:   86400 * 30,
+        HttpOnly: true,
+        SameSite: http.SameSiteLaxMode,
+        // Secure: true,
+    })
+
+    // Redirect to frontend — frontend will call /auth/refresh to get the access_token
     http.Redirect(w, r, "/", http.StatusFound)
 }
 
 func handleMe(w http.ResponseWriter, r *http.Request) {
-    session, _ := store.Get(r, sessionName)
-    if auth, _ := session.Values["authenticated"].(bool); !auth {
+    // Extract id_token from Authorization: Bearer <token> header
+    auth := strings.TrimSpace(r.Header.Get("Authorization"))
+    _, idTokenRaw, found := strings.Cut(auth, "Bearer ")
+    log.Printf("[handleMe] Authorization header: %s", auth)
+    if !found || idTokenRaw == "" {
         http.Error(w, "unauthorized", http.StatusUnauthorized)
         return
     }
-    resp := map[string]any{
-        "sub":      session.Values["sub"],
-        "name":     session.Values["name"],
-        "email":    session.Values["email"],
-        "login_at": session.Values["login_at"],
+
+    // Verify the id_token using the OIDC verifier
+    ctx := r.Context()
+    idToken, err := oidcVerifier.Verify(ctx, idTokenRaw)
+    if err != nil {
+        http.Error(w, "invalid token: "+err.Error(), http.StatusUnauthorized)
+        return
     }
+
+    // Parse claims from the verified token
+    var claims struct {
+        Sub               string `json:"sub"`
+        Name              string `json:"name"`
+        PreferredUsername string `json:"preferred_username"`
+        Email             string `json:"email"`
+    }
+    if err := idToken.Claims(&claims); err != nil {
+        http.Error(w, "failed to parse claims", http.StatusInternalServerError)
+        return
+    }
+
     w.Header().Set("Content-Type", "application/json")
-    _ = json.NewEncoder(w).Encode(resp)
+    _ = json.NewEncoder(w).Encode(map[string]any{
+        "sub":      claims.Sub,
+        "name":     firstNonEmpty(claims.Name, claims.PreferredUsername, claims.Email),
+        "email":    claims.Email,
+        "login_at": time.Now().UTC().Format(time.RFC3339),
+    })
+}
+
+func handleRefresh(w http.ResponseWriter, r *http.Request) {
+    // Read refresh_token from HttpOnly cookie
+    cookie, err := r.Cookie(refreshTokenCookie)
+    if err != nil || cookie.Value == "" {
+        http.Error(w, "no refresh token", http.StatusUnauthorized)
+        return
+    }
+
+    // Use the refresh_token to obtain a new access_token
+    ts := oauthConfig.TokenSource(r.Context(), &oauth2.Token{
+        RefreshToken: cookie.Value,
+    })
+    newToken, err := ts.Token()
+    if err != nil {
+        http.Error(w, "failed to refresh token: "+err.Error(), http.StatusUnauthorized)
+        return
+    }
+
+    // Update the refresh_token cookie if a new one was issued
+    if newToken.RefreshToken != "" && newToken.RefreshToken != cookie.Value {
+        http.SetCookie(w, &http.Cookie{
+            Name:     refreshTokenCookie,
+            Value:    newToken.RefreshToken,
+            Path:     "/",
+            MaxAge:   86400 * 30,
+            HttpOnly: true,
+            SameSite: http.SameSiteLaxMode,
+            // Secure: true,
+        })
+    }
+
+    // Return the new access_token and id_token to the frontend
+    w.Header().Set("Content-Type", "application/json")
+    _ = json.NewEncoder(w).Encode(map[string]any{
+        "access_token": newToken.AccessToken,
+        "id_token":     newToken.Extra("id_token"),
+        "expires_in":   time.Until(newToken.Expiry).Seconds(),
+    })
 }
 
 func handleLogout(w http.ResponseWriter, r *http.Request) {
-    // Clear local session
-    session, _ := store.Get(r, sessionName)
-    session.Options.MaxAge = -1
-    _ = session.Save(r, w)
+    // Clear the refresh_token HttpOnly cookie
+    http.SetCookie(w, &http.Cookie{
+        Name:     refreshTokenCookie,
+        Value:    "",
+        Path:     "/",
+        MaxAge:   -1,
+        HttpOnly: true,
+    })
 
     // Redirect to Microsoft logout (front-channel)
     logoutURL := fmt.Sprintf(
