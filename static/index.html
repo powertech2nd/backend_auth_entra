@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Microsoft Entra ID Login (Go Demo)</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>
+    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial; margin: 2rem; }
+    .card { max-width: 560px; padding: 1.25rem; border: 1px solid #e5e5e5; border-radius: 12px; }
+    .row { margin: 0.5rem 0; }
+    button, a.btn {
+      padding: 0.6rem 1rem; border: 0; border-radius: 8px; cursor: pointer;
+      background: #2563eb; color: white; text-decoration: none; display: inline-block;
+    }
+    button.secondary { background: #6b7280; }
+    pre { background: #f8fafc; padding: 0.75rem; border-radius: 10px; overflow-x: auto; }
+  </style>
+</head>
+<body>
+  <h1>Microsoft Entra ID Login (Go Backend)</h1>
+  <div class="card" id="card">
+    <div class="row" id="status">Checking login status…</div>
+    <div class="row" id="actions" style="display:none;">
+      <a href="/login" class="btn">Sign in with Microsoft</a>
+    </div>
+    <div class="row" id="profile" style="display:none;">
+      <div><strong>Welcome, <span id="name"></span></strong></div>
+      <div>Email: <span id="email"></span></div>
+      <div style="margin-top: 1rem;">
+        <button class="secondary" onclick="logout()">Logout</button>
+      </div>
+      <h3>Raw /api/me</h3>
+      <pre id="raw"></pre>
+    </div>
+  </div>
+
+  <script>
+    async function loadMe() {
+      const status = document.getElementById('status');
+      const actions = document.getElementById('actions');
+      const profile = document.getElementById('profile');
+      const nameEl = document.getElementById('name');
+      const emailEl = document.getElementById('email');
+      const rawEl = document.getElementById('raw');
+
+      try {
+        const res = await fetch('/api/me', { credentials: 'same-origin' });
+        if (res.ok) {
+          const data = await res.json();
+          status.textContent = 'You are signed in.';
+          actions.style.display = 'none';
+          profile.style.display = 'block';
+          nameEl.textContent = data.name || '(no name)';
+          emailEl.textContent = data.email || '(no email)';
+          rawEl.textContent = JSON.stringify(data, null, 2);
+        } else {
+          status.textContent = 'You are not signed in.';
+          actions.style.display = 'block';
+          profile.style.display = 'none';
+        }
+      } catch (e) {
+        status.textContent = 'Error checking session.';
+        actions.style.display = 'block';
+        profile.style.display = 'none';
+      }
+    }
+
+    function logout() {
+      window.location.href = '/logout';
+    }
+
+    loadMe();
+  </script>
+</body>
+</html>
+``
