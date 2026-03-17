@@ -27,8 +27,11 @@
       <div><strong>Welcome, <span id="name"></span></strong></div>
       <div>Email: <span id="email"></span></div>
       <div style="margin-top: 1rem;">
+        <button onclick="manualRefresh()">Refresh Access Token</button>
         <button class="secondary" onclick="logout()">Logout</button>
       </div>
+      <h3>Access Token</h3>
+      <pre id="token"></pre>
       <h3>Raw /api/me</h3>
       <pre id="raw"></pre>
     </div>
@@ -101,11 +104,22 @@
         profile.style.display = 'block';
         document.getElementById('name').textContent = data.name || '(no name)';
         document.getElementById('email').textContent = data.email || '(no email)';
+        document.getElementById('token').textContent = accessToken || '(none)';
         document.getElementById('raw').textContent = JSON.stringify(data, null, 2);
       } else {
         status.textContent = 'You are not signed in.';
         actions.style.display = 'block';
         profile.style.display = 'none';
+      }
+    }
+
+    async function manualRefresh() {
+      try {
+        await refreshAccessToken();
+        document.getElementById('token').textContent = accessToken || '(none)';
+        console.log('[manualRefresh] access_token refreshed:', accessToken);
+      } catch (e) {
+        console.error('[manualRefresh] failed:', e);
       }
     }
 
